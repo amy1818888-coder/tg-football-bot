@@ -1,16 +1,39 @@
-from datetime import datetime
+from datetime import datetime, timedelta
 import json
 import os
-from curl_cffi import requests
+import requests
 
 BOT_TOKEN = os.environ.get("BOT_TOKEN")
 CHAT_ID = os.environ.get("CHAT_ID")
 HISTORY_FILE = "sent_matches.json"
-BASE_URL = "https://sofascore.com"
 
-HEADERS = {
-    "Accept": "*/*",
-    "Referer": "https://sofascore.com",
+# ESPN 公開免費足球介面（對應馬會熱門聯賽）
+LEAGUES = {
+    "eng.1": "英格蘭超級聯賽 (Premier League)",
+    "eng.2": "英格蘭冠軍聯賽 (Championship)",
+    "eng.fa": "英格蘭足總盃 (FA Cup)",
+    "eng.league_cup": "英格蘭聯賽盃 (EFL Cup)",
+    "esp.1": "西班牙甲組聯賽 (LaLiga)",
+    "esp.copa_del_rey": "西班牙國王盃 (Copa del Rey)",
+    "ita.1": "意大利甲組聯賽 (Serie A)",
+    "ita.coppa_italia": "意大利盃 (Coppa Italia)",
+    "ger.1": "德國甲組聯賽 (Bundesliga)",
+    "ger.dfb_pokal": "德國盃 (DFB Pokal)",
+    "fra.1": "法國甲組聯賽 (Ligue 1)",
+    "uefa.champions": "歐洲聯賽冠軍盃 (UEFA Champions League)",
+    "uefa.europa": "歐霸盃 (UEFA Europa League)",
+    "uefa.europa.conf": "歐洲協會聯賽 (UEFA Conference League)",
+    "ned.1": "荷蘭甲組聯賽 (Eredivisie)",
+    "por.1": "葡萄牙超級聯賽 (Liga Portugal)",
+    "sco.1": "蘇格蘭超級聯賽 (Scottish Premiership)",
+    "jpn.1": "日本職業聯賽 (J1 League)",
+    "kor.1": "南韓職業聯賽 (K League 1)",
+    "aus.1": "澳洲職業聯賽 (A-League)",
+    "usa.1": "美國職業聯賽 (MLS)",
+    "fifa.worldq.uefa": "世界盃歐洲區外圍賽",
+    "fifa.worldq.conmebol": "世界盃南美區外圍賽",
+    "fifa.worldq.afc": "世界盃亞洲區外圍賽",
+    "uefa.nations": "歐洲國家聯賽 (UEFA Nations League)",
 }
 
 
@@ -26,91 +49,85 @@ def save_sent_matches(match_ids):
     json.dump(match_ids[-500:], f)
 
 
-def get_match_details(event_id):
-  inc_url = f"{BASE_URL}/event/{event_id}/incidents"
-  inc_res = requests.get(
-      inc_url, headers=HEADERS, impersonate="chrome", timeout=10
-  ).json()
-
-  stat_url = f"{BASE_URL}/event/{event_id}/statistics"
-  stat_res = requests.get(
-      stat_url, headers=HEADERS, impersonate="chrome", timeout=10
-  ).json()
-
-  return inc_res.get("incidents", []), stat_res.get("statistics", [])
+def get_match_summary(league_code, event_id):
+  url = f"https://espn.com{league_code}/summary?event={event_id}"
+  res = requests.get(url, timeout=15)
+  if res.status_code == 200:
+    return res.json()
+  return {}
 
 
-def parse_and_format(event, incidents, statistics):
-  league = event["tournament"]["name"]
-  home_team = event["homeTeam"]["name"]
-  away_team = event["awayTeam"]["name"]
-  home_score = event["homeScore"].get("current", 0)
-  away_score = event["awayScore"].get("current", 0)
-  ht_home = event["homeScore"].get("period1", 0)
-  ht_away = event["awayScore"].get("period1", 0)
+def parse_and_format(league_name, event, summary):
+  comp = event["competitions"][0]
+  competitors = comp["competitors"]
 
+  home_team_obj = next(
+      (c for c in competitors if c.get("homeAway") == "home"), competitors[0]
+  )
+  away_team_obj = next(
+      (c for c in competitors if c.get("homeAway") == "away"), competitors[1]
+  )
+
+  home_team = home_team_obj["team"]["displayName"]
+  away_team = away_team_obj["team"]["displayName"]
+  home_id = home_team_obj["team"]["id"]
+  away_id = away_team_obj["team"]["id"]
+
+  home_score = home_team_obj.get("score", "0")
+  away_score = away_team_obj.get("score", "0")
+
+  # 半場比數
+  ht_home, ht_away = "0", "0"
+  if home_team_obj.get("linescores"):
+    ht_home = str(int(home_team_obj["linescores"][0].get("value", 0)))
+  if away_team_obj.get("linescores"):
+    ht_away = str(int(away_team_obj["linescores"][0].get("value", 0)))
+
+  # 解析角球與紅黃牌統計
+  ft_corners_h, ft_corners_a = "0", "0"
+  home_yellow, away_yellow = "0", "0"
+  home_red, away_red = "0", "0"
+
+  for team_stat in summary.get("boxscore", {}).get("teams", []):
+    t_id = team_stat.get("team", {}).get("id")
+    stats_dict = {
+        s.get("name"): s.get("displayValue", "0")
+        for s in team_stat.get("statistics", [])
+    }
+    if t_id == home_id:
+      ft_corners_h = stats_dict.get("wonCorners", "0")
+      home_yellow = stats_dict.get("yellowCards", "0")
+      home_red = stats_dict.get("redCards", "0")
+    elif t_id == away_id:
+      ft_corners_a = stats_dict.get("wonCorners", "0")
+      away_yellow = stats_dict.get("yellowCards", "0")
+      away_red = stats_dict.get("redCards", "0")
+
+  # 解析入球球員與分鐘
   home_goals, away_goals = [], []
-  home_yellow, away_yellow, home_red, away_red = 0, 0, 0, 0
-
-  for inc in reversed(incidents):
-    inc_type = inc.get("incidentType")
-    is_home = inc.get("isHome", True)
-    time_str = f"{inc.get('time', '')}'"
-
-    if inc_type == "goal":
-      player = inc.get("player", {}).get("shortName", "未知球員")
-      jersey = inc.get("player", {}).get("jerseyNumber", "")
-      jersey_str = f" #{jersey}" if jersey else ""
-
+  for detail in comp.get("details", []):
+    if detail.get("scoringPlay"):
+      clock = detail.get("clock", {}).get("displayValue", "")
+      athletes = detail.get("athletesInvolved", [])
+      scorer = athletes[0].get("displayName", "未知球員") if athletes else "入球"
       note = ""
-      if inc.get("incidentClass") == "penalty":
+      if detail.get("penaltyKick"):
         note = " (十二碼)"
-      elif inc.get("incidentClass") == "ownGoal":
+      elif detail.get("ownGoal"):
         note = " (烏龍球)"
-      elif inc.get("assist1"):
-        assist_name = inc["assist1"].get("shortName", "")
-        if assist_name:
-          note = f" (助攻：{assist_name})"
 
-      goal_line = f"{player}{jersey_str} {time_str}{note}"
-      if is_home:
+      goal_line = f"{scorer} {clock}{note}"
+      team_id = detail.get("team", {}).get("id")
+      if team_id == home_id:
         home_goals.append(goal_line)
       else:
         away_goals.append(goal_line)
-
-    elif inc_type == "card":
-      card_class = inc.get("incidentClass")
-      if card_class == "yellow":
-        if is_home:
-          home_yellow += 1
-        else:
-          away_yellow += 1
-      elif card_class in ["red", "yellowRed"]:
-        if is_home:
-          home_red += 1
-        else:
-          away_red += 1
-
-  ft_corners_h, ft_corners_a = 0, 0
-  ht_corners_h, ht_corners_a = 0, 0
-
-  for period_data in statistics:
-    period = period_data.get("period")
-    for group in period_data.get("groups", []):
-      for item in group.get("statisticsItems", []):
-        if item.get("name") == "Corner kicks":
-          if period == "ALL":
-            ft_corners_h = item.get("home", 0)
-            ft_corners_a = item.get("away", 0)
-          elif period == "1ST":
-            ht_corners_h = item.get("home", 0)
-            ht_corners_a = item.get("away", 0)
 
   home_goals_text = "\n".join(home_goals) if home_goals else "無入球"
   away_goals_text = "\n".join(away_goals) if away_goals else "無入球"
 
   msg = f"""🏁 <b>完場</b>
-🟢 {league}
+🟢 {league_name}
 {home_team} <b>{home_score} : {away_score}</b> {away_team}
 
 ⚽ {home_team}
@@ -121,63 +138,54 @@ def parse_and_format(event, incidents, statistics):
 
 🚩 角球 {ft_corners_h} : {ft_corners_a}
 🟨 黃牌 {home_yellow}:{away_yellow}   🟥 紅牌 {home_red}:{away_red}
-半場：{ht_home}:{ht_away} ｜ 角球 {ht_corners_h}:{ht_corners_a} ｜ 🟨 {home_yellow}:{away_yellow} 🟥 {home_red}:{away_red}"""
+半場：{ht_home}:{ht_away}"""
   return msg
 
 
 def send_telegram(text):
   tg_url = "https://telegram.org" + str(BOT_TOKEN) + "/sendMessage"
   payload = {"chat_id": CHAT_ID, "text": text, "parse_mode": "HTML"}
-  requests.post(tg_url, json=payload, timeout=10)
+  r = requests.post(tg_url, json=payload, timeout=10)
+  print("Telegram 推播狀態:", r.status_code)
 
 
 def main():
-  today = datetime.utcnow().strftime("%Y-%m-%d")
-  url = f"{BASE_URL}/sport/football/scheduled-events/{today}"
-  res = requests.get(url, headers=HEADERS, impersonate="chrome", timeout=15)
+  now_utc = datetime.utcnow()
+  # 查詢昨天與今天的賽事（格式 YYYYMMDD）
+  dates_str = (
+      f"{(now_utc - timedelta(days=1)).strftime('%Y%m%d')}-"
+      f"{now_utc.strftime('%Y%m%d')}"
+  )
 
-  if res.status_code != 200:
-    print("無法獲取賽事列表:", res.status_code)
-    return
-
-  events = res.json().get("events", [])
   sent_ids = load_sent_matches()
   new_sent = False
 
-  TARGET_LEAGUES = [
-      "Premier League",
-      "LaLiga",
-      "Serie A",
-      "Bundesliga",
-      "Ligue 1",
-      "UEFA Champions League",
-      "UEFA Europa League",
-      "UEFA Conference League",
-      "J1 League",
-      "K League 1",
-      "A-League",
-  ]
-
-  for ev in events:
-    if ev.get("status", {}).get("code") == 100:
-      ev_id = ev["id"]
-      league_name = ev.get("tournament", {}).get("name", "")
-
-      if TARGET_LEAGUES and not any(t in league_name for t in TARGET_LEAGUES):
+  for league_code, league_name in LEAGUES.items():
+    url = f"https://espn.com{league_code}/scoreboard?dates={dates_str}"
+    try:
+      res = requests.get(url, timeout=15)
+      if res.status_code != 200:
         continue
 
-      if ev_id not in sent_ids:
-        try:
-          incidents, stats = get_match_details(ev_id)
-          message = parse_and_format(ev, incidents, stats)
-          send_telegram(message)
-          sent_ids.append(ev_id)
-          new_sent = True
-          print(f"已發送賽事: {ev_id}")
-        except Exception as e:
-          print(f"處理賽事 {ev_id} 失敗:", e)
+      events = res.json().get("events", [])
+      for ev in events:
+        status_state = ev.get("status", {}).get("type", {}).get("state")
+        # state == "post" 代表比賽已完場
+        if status_state == "post":
+          ev_id = str(ev["id"])
+          if ev_id not in sent_ids:
+            summary = get_match_summary(league_code, ev_id)
+            message = parse_and_format(league_name, ev, summary)
+            send_telegram(message)
+            sent_ids.append(ev_id)
+            new_sent = True
+            print(f"已發送賽事: {ev_id} ({league_name})")
+    except Exception as e:
+      print(f"讀取聯賽 {league_code} 錯誤:", e)
 
-  if new_sent:
+  if not new_sent:
+    print("本次檢查無新的完場賽事。")
+  else:
     save_sent_matches(sent_ids)
 
 
