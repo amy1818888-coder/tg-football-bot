@@ -38,8 +38,14 @@ TEAMS = {
     "SC Freiburg": "弗賴堡", "VfL Wolfsburg": "禾夫斯堡", "Paris Saint-Germain": "巴黎聖日耳門",
     "AS Monaco": "摩納哥", "Marseille": "馬賽", "Lille": "里爾", "Lyon": "里昂", "Nice": "尼斯",
     "Ajax": "阿積士", "PSV Eindhoven": "燕豪芬", "Feyenoord": "飛燕諾", "AZ Alkmaar": "阿爾克馬爾",
-    "Benfica": "賓菲加", "FC Porto": "波圖", "Sporting CP": "士砵亭", "Braga": "布拉加",
+    "FC Twente": "川迪", "Benfica": "賓菲加", "FC Porto": "波圖", "Sporting CP": "士砵亭", "Braga": "布拉加",
     "Celtic": "些路迪", "Rangers": "格拉斯哥流浪", "Galatasaray": "加拉塔沙雷", "Fenerbahce": "費倫巴治",
+    "Club Brugge": "布魯日", "Anderlecht": "安德列治", "KAA Gent": "真特", "Sint-Truidense": "聖圖爾登",
+    "Hajduk Split": "夏德", "Dinamo Zagreb": "薩格勒布戴拿模", "Red Star Belgrade": "貝爾格萊德紅星",
+    "F.C. København": "哥本哈根", "FC Copenhagen": "哥本哈根", "Viking FK": "維京",
+    "Bodo/Glimt": "波杜基林特", "Bodø/Glimt": "波杜基林特", "FC Midtjylland": "米迪蘭特",
+    "Olympiacos": "奧林比亞高斯", "PAOK": "PAOK沙朗歷基", "Panathinaikos": "彭拿典奈高斯",
+    "Slavia Prague": "布拉格斯拉維亞", "Sparta Prague": "布拉格斯巴達", "Young Boys": "年青人",
     "Vissel Kobe": "神戶勝利船", "Yokohama F. Marinos": "橫濱水手", "Kawasaki Frontale": "川崎前鋒",
     "Urawa Red Diamonds": "浦和紅鑽", "Kashima Antlers": "鹿島鹿角", "Sanfrecce Hiroshima": "廣島三箭",
     "Ulsan HD": "蔚山HD", "Pohang Steelers": "浦項制鐵", "FC Seoul": "FC首爾",
@@ -51,6 +57,15 @@ TEAMS = {
 
 def zh(name):
     return TEAMS.get(name, name)
+
+def is_fresh_match(ev_date):
+    try:
+        clean_date = ev_date[:16] + "Z"
+        dt = datetime.strptime(clean_date, "%Y-%m-%dT%H:%MZ").replace(tzinfo=timezone.utc)
+        hrs = (datetime.now(timezone.utc) - dt).total_seconds() / 3600.0
+        return -0.2 <= hrs <= 3.5
+    except Exception:
+        return False
 
 def send_tg(text):
     u = urlunparse(("https", TG, f"/bot{BOT_TOKEN}/sendMessage", "", "", ""))
@@ -66,6 +81,7 @@ def run():
         for ev in r.json().get("events", []):
             eid, st = str(ev["id"]), ev.get("status", {}).get("type", {}).get("state")
             if st not in ["in", "post"]: continue
+            if not is_fresh_match(ev.get("date", "")): continue
             comp = next(iter(ev.get("competitions", [])), {})
             comps_list = comp.get("competitors", [])
             h = next((c for c in comps_list if c.get("homeAway") == "home"), next(iter(comps_list), {}))
@@ -89,10 +105,6 @@ def run():
                     sent.append(key); updated = True
             ft_key = f"{eid}_FT"
             if st == "post" and ft_key not in sent:
-                try:
-                    dt = datetime.strptime(ev["date"], "%Y-%m-%dT%H:%MZ").replace(tzinfo=timezone.utc)
-                    if not (1.5 <= (datetime.now(timezone.utc) - dt).total_seconds() / 3600 <= 3.5): continue
-                except Exception: pass
                 su = urlunparse(("https", ESPN, f"{PATH}/{code}/summary", "", f"event={eid}", ""))
                 s_res = requests.get(su, timeout=10)
                 sr = s_res.json() if s_res.status_code == 200 else {}
