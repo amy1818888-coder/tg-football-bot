@@ -66,10 +66,11 @@ def run():
         for ev in r.json().get("events", []):
             eid, st = str(ev["id"]), ev.get("status", {}).get("type", {}).get("state")
             if st not in ["in", "post"]: continue
-            comp = ev["competitions"]
-            h = next((c for c in comp["competitors"] if c["homeAway"] == "home"), comp["competitors"])
-            a = next((c for c in comp["competitors"] if c["homeAway"] == "away"), comp["competitors"])
-            hn, an, hid = zh(h["team"]["displayName"]), zh(a["team"]["displayName"]), h["team"]["id"]
+            comp = next(iter(ev.get("competitions", [])), {})
+            comps_list = comp.get("competitors", [])
+            h = next((c for c in comps_list if c.get("homeAway") == "home"), next(iter(comps_list), {}))
+            a = next((c for c in comps_list if c.get("homeAway") == "away"), {})
+            hn, an, hid = zh(h.get("team", {}).get("displayName", "主隊")), zh(a.get("team", {}).get("displayName", "客隊")), h.get("team", {}).get("id")
             hs, as_ = h.get("score", "0"), a.get("score", "0")
             for i, d in enumerate(comp.get("details", [])):
                 ig, ir = d.get("scoringPlay", False), d.get("redCard", False)
@@ -78,8 +79,8 @@ def run():
                 key = f"{eid}_{'G' if ig else 'R'}_{ck}_{i}"
                 if key not in sent:
                     steam = hn if d.get("team", {}).get("id") == hid else an
-                    ath = d.get("athletesInvolved", [])
-                    p = ath.get("displayName", "") if ath else ""
+                    first_ath = next(iter(d.get("athletesInvolved", [])), {})
+                    p = first_ath.get("displayName", "")
                     if ig:
                         note = " (十二碼)" if d.get("penaltyKick") else (" (烏龍球)" if d.get("ownGoal") else "")
                         goals.append(f"⚽ 入波！{steam}\n{dot} {lg}\n{hn} {hs} : {as_} {an}\n⏱ {ck}   👟 {p}{note}")
@@ -93,7 +94,8 @@ def run():
                     if not (1.5 <= (datetime.now(timezone.utc) - dt).total_seconds() / 3600 <= 3.5): continue
                 except Exception: pass
                 su = urlunparse(("https", ESPN, f"{PATH}/{code}/summary", "", f"event={eid}", ""))
-                sr = requests.get(su, timeout=10).json() if requests.get(su, timeout=10).status_code == 200 else {}
+                s_res = requests.get(su, timeout=10)
+                sr = s_res.json() if s_res.status_code == 200 else {}
                 ch, ca = "0", "0"
                 for ts in sr.get("boxscore", {}).get("teams", []):
                     sd = {s["name"]: s.get("displayValue", "0") for s in ts.get("statistics", [])}
@@ -101,7 +103,7 @@ def run():
                     else: ca = sd.get("wonCorners", "0")
                 send_tg(f"🏁 完場\n{dot} {lg}\n{hn} {hs} : {as_} {an}\n🚩 角球 {ch} : {ca}")
                 sent.append(ft_key); updated = True
-    if len(goals) == 1: send_tg(goals)
+    if len(goals) == 1: send_tg(next(iter(goals)))
     elif len(goals) > 1: send_tg(f"📣 入波快訊（{len(goals)}則）\n\n" + "\n\n".join(goals))
     for c in cards: send_tg(c)
     if updated:
