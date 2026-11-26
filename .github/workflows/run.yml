@@ -21,7 +21,7 @@ jobs:
           python-version: '3.10'
 
       - name: 安裝必要套件
-        run: pip install curl_cffi
+        run: pip install requests
 
       - name: 執行機械人腳本
         env:
