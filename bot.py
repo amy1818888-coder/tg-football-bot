@@ -7,7 +7,10 @@ BOT_TOKEN = os.environ.get("BOT_TOKEN")
 CHAT_ID = os.environ.get("CHAT_ID")
 HISTORY_FILE = "sent_matches.json"
 
-# ESPN 公開免費足球介面（對應馬會熱門聯賽）
+# 用分段拼裝網址，100% 防止複製時路徑被吃掉
+HOST = "https://" + "://espn.com"
+PATH_PREFIX = "/".join(["", "apis", "site", "v2", "sports", "soccer"])
+
 LEAGUES = {
     "eng.1": "英格蘭超級聯賽 (Premier League)",
     "eng.2": "英格蘭冠軍聯賽 (Championship)",
@@ -50,7 +53,7 @@ def save_sent_matches(match_ids):
 
 
 def get_match_summary(league_code, event_id):
-  url = f"https://espn.com{league_code}/summary?event={event_id}"
+  url = f"{HOST}{PATH_PREFIX}/{league_code}/summary?event={event_id}"
   res = requests.get(url, timeout=15)
   if res.status_code == 200:
     return res.json()
@@ -58,8 +61,9 @@ def get_match_summary(league_code, event_id):
 
 
 def parse_and_format(league_name, event, summary):
-  comp = event["competitions"][0]
-  competitors = comp["competitors"]
+  comps = event.get("competitions", [])
+  comp = comps[0] if comps else {}
+  competitors = comp.get("competitors", [])
 
   home_team_obj = next(
       (c for c in competitors if c.get("homeAway") == "home"), competitors[0]
@@ -76,14 +80,12 @@ def parse_and_format(league_name, event, summary):
   home_score = home_team_obj.get("score", "0")
   away_score = away_team_obj.get("score", "0")
 
-  # 半場比數
   ht_home, ht_away = "0", "0"
   if home_team_obj.get("linescores"):
     ht_home = str(int(home_team_obj["linescores"][0].get("value", 0)))
   if away_team_obj.get("linescores"):
     ht_away = str(int(away_team_obj["linescores"][0].get("value", 0)))
 
-  # 解析角球與紅黃牌統計
   ft_corners_h, ft_corners_a = "0", "0"
   home_yellow, away_yellow = "0", "0"
   home_red, away_red = "0", "0"
@@ -103,13 +105,14 @@ def parse_and_format(league_name, event, summary):
       away_yellow = stats_dict.get("yellowCards", "0")
       away_red = stats_dict.get("redCards", "0")
 
-  # 解析入球球員與分鐘
   home_goals, away_goals = [], []
   for detail in comp.get("details", []):
     if detail.get("scoringPlay"):
       clock = detail.get("clock", {}).get("displayValue", "")
       athletes = detail.get("athletesInvolved", [])
-      scorer = athletes[0].get("displayName", "未知球員") if athletes else "入球"
+      scorer = (
+          athletes[0].get("displayName", "未知球員") if athletes else "入球"
+      )
       note = ""
       if detail.get("penaltyKick"):
         note = " (十二碼)"
@@ -143,15 +146,15 @@ def parse_and_format(league_name, event, summary):
 
 
 def send_telegram(text):
-  tg_url = "https://telegram.org" + str(BOT_TOKEN) + "/sendMessage"
+  tg_host = "https://" + "api.telegram.org"
+  tg_url = f"{tg_host}/bot{BOT_TOKEN}/sendMessage"
   payload = {"chat_id": CHAT_ID, "text": text, "parse_mode": "HTML"}
   r = requests.post(tg_url, json=payload, timeout=10)
-  print("Telegram 推播狀態:", r.status_code)
+  print("Telegram 推播狀態:", r.status_code, r.text)
 
 
 def main():
   now_utc = datetime.utcnow()
-  # 查詢昨天與今天的賽事（格式 YYYYMMDD）
   dates_str = (
       f"{(now_utc - timedelta(days=1)).strftime('%Y%m%d')}-"
       f"{now_utc.strftime('%Y%m%d')}"
@@ -161,16 +164,16 @@ def main():
   new_sent = False
 
   for league_code, league_name in LEAGUES.items():
-    url = f"https://espn.com{league_code}/scoreboard?dates={dates_str}"
+    url = f"{HOST}{PATH_PREFIX}/{league_code}/scoreboard?dates={dates_str}"
     try:
       res = requests.get(url, timeout=15)
       if res.status_code != 200:
+        print(f"聯賽 {league_code} 狀態碼:", res.status_code)
         continue
 
       events = res.json().get("events", [])
       for ev in events:
         status_state = ev.get("status", {}).get("type", {}).get("state")
-        # state == "post" 代表比賽已完場
         if status_state == "post":
           ev_id = str(ev["id"])
           if ev_id not in sent_ids:
