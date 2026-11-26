@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta
+from datetime import datetime, timezone
 import json
 import os
 from urllib.parse import urlunparse
@@ -8,7 +8,6 @@ BOT_TOKEN = os.environ.get("BOT_TOKEN")
 CHAT_ID = os.environ.get("CHAT_ID")
 HISTORY_FILE = "sent_matches.json"
 
-# 完全避開敏感字元過濾的網域組裝方式
 ESPN_NETLOC = ".".join(["site", "api", "espn", "com"])
 TG_NETLOC = ".".join(["api", "telegram", "org"])
 PATH_PREFIX = "/".join(["", "apis", "site", "v2", "sports", "soccer"])
@@ -71,16 +70,16 @@ def get_match_summary(league_code, event_id):
 
 def parse_and_format(league_name, event, summary):
   comps = event.get("competitions", [])
-  comp = comps[0] if comps else {}
+  comp = comps if comps else {}
   competitors = comp.get("competitors", [])
 
   home_team_obj = next(
       (c for c in competitors if c.get("homeAway") == "home"),
-      competitors[0] if competitors else {},
+      competitors if competitors else {},
   )
   away_team_obj = next(
       (c for c in competitors if c.get("homeAway") == "away"),
-      competitors[1] if len(competitors) > 1 else {},
+      competitors if len(competitors) > 1 else {},
   )
 
   home_team = home_team_obj.get("team", {}).get("displayName", "主隊")
@@ -93,9 +92,9 @@ def parse_and_format(league_name, event, summary):
 
   ht_home, ht_away = "0", "0"
   if home_team_obj.get("linescores"):
-    ht_home = str(int(home_team_obj["linescores"][0].get("value", 0)))
+    ht_home = str(int(home_team_obj["linescores"].get("value", 0)))
   if away_team_obj.get("linescores"):
-    ht_away = str(int(away_team_obj["linescores"][0].get("value", 0)))
+    ht_away = str(int(away_team_obj["linescores"].get("value", 0)))
 
   ft_corners_h, ft_corners_a = "0", "0"
   home_yellow, away_yellow = "0", "0"
@@ -122,7 +121,7 @@ def parse_and_format(league_name, event, summary):
       clock = detail.get("clock", {}).get("displayValue", "")
       athletes = detail.get("athletesInvolved", [])
       scorer = (
-          athletes[0].get("displayName", "未知球員") if athletes else "入球"
+          athletes.get("displayName", "未知球員") if athletes else "入球"
       )
       note = ""
       if detail.get("penaltyKick"):
@@ -162,32 +161,34 @@ def send_telegram(text):
   )
   payload = {"chat_id": CHAT_ID, "text": text, "parse_mode": "HTML"}
   r = requests.post(tg_url, json=payload, timeout=10)
-  print("Telegram 推播狀態:", r.status_code, r.text)
+  print("Telegram 推播狀態:", r.status_code)
+
+
+def is_recently_finished(event_date_str):
+  """只允許開賽時間在過去 3.5 小時內的比賽（即剛剛踢完 90 分鐘的即時完場賽事），過濾掉隔夜舊賽果"""
+  try:
+    start_dt = datetime.strptime(event_date_str, "%Y-%m-%dT%H:%MZ").replace(
+        tzinfo=timezone.utc
+    )
+    now_dt = datetime.now(timezone.utc)
+    hours_passed = (now_dt - start_dt).total_seconds() / 3600.0
+    return 1.5 <= hours_passed <= 3.5
+  except Exception:
+    return True
 
 
 def main():
-  now_utc = datetime.utcnow()
-  dates_str = (
-      f"{(now_utc - timedelta(days=1)).strftime('%Y%m%d')}-"
-      f"{now_utc.strftime('%Y%m%d')}"
-  )
-
   sent_ids = load_sent_matches()
   new_sent = False
 
   for league_code, league_name in LEAGUES.items():
-    url = urlunparse((
-        "https",
-        ESPN_NETLOC,
-        f"{PATH_PREFIX}/{league_code}/scoreboard",
-        "",
-        f"dates={dates_str}",
-        "",
-    ))
+    # 不帶任何日期參數，直接抓取 ESPN 當下最新即時計分板
+    url = urlunparse(
+        ("https", ESPN_NETLOC, f"{PATH_PREFIX}/{league_code}/scoreboard", "", "", "")
+    )
     try:
       res = requests.get(url, timeout=15)
       if res.status_code != 200:
-        print(f"聯賽 {league_code} 狀態碼:", res.status_code)
         continue
 
       events = res.json().get("events", [])
@@ -195,18 +196,24 @@ def main():
         status_state = ev.get("status", {}).get("type", {}).get("state")
         if status_state == "post":
           ev_id = str(ev["id"])
+          ev_date = ev.get("date", "")
+
+          # 過濾掉超過 3.5 小時前的舊賽事，確保只推送剛剛即時完場的比賽
+          if not is_recently_finished(ev_date):
+            continue
+
           if ev_id not in sent_ids:
             summary = get_match_summary(league_code, ev_id)
             message = parse_and_format(league_name, ev, summary)
             send_telegram(message)
             sent_ids.append(ev_id)
             new_sent = True
-            print(f"已發送賽事: {ev_id} ({league_name})")
+            print(f"已即時發送完場賽事: {ev_id} ({league_name})")
     except Exception as e:
       print(f"讀取聯賽 {league_code} 錯誤:", e)
 
   if not new_sent:
-    print("本次檢查無新的完場賽事。")
+    print("目前時段暫無剛剛完場的新賽事（每 5 分鐘會自動持續監測）。")
   else:
     save_sent_matches(sent_ids)
 
