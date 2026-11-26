@@ -1,17 +1,14 @@
 from datetime import datetime
 import json
 import os
-import requests
+from curl_cffi import requests
 
 BOT_TOKEN = os.environ.get("BOT_TOKEN")
 CHAT_ID = os.environ.get("CHAT_ID")
 HISTORY_FILE = "sent_matches.json"
+BASE_URL = "https://sofascore.com"
 
 HEADERS = {
-    "User-Agent": (
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
-        " (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
-    ),
     "Accept": "*/*",
     "Referer": "https://sofascore.com",
 }
@@ -30,11 +27,15 @@ def save_sent_matches(match_ids):
 
 
 def get_match_details(event_id):
-  inc_url = f"https://sofascore.com{event_id}/incidents"
-  inc_res = requests.get(inc_url, headers=HEADERS, timeout=10).json()
+  inc_url = f"{BASE_URL}/event/{event_id}/incidents"
+  inc_res = requests.get(
+      inc_url, headers=HEADERS, impersonate="chrome", timeout=10
+  ).json()
 
-  stat_url = f"https://sofascore.com{event_id}/statistics"
-  stat_res = requests.get(stat_url, headers=HEADERS, timeout=10).json()
+  stat_url = f"{BASE_URL}/event/{event_id}/statistics"
+  stat_res = requests.get(
+      stat_url, headers=HEADERS, impersonate="chrome", timeout=10
+  ).json()
 
   return inc_res.get("incidents", []), stat_res.get("statistics", [])
 
@@ -125,15 +126,15 @@ def parse_and_format(event, incidents, statistics):
 
 
 def send_telegram(text):
-  url = f"https://telegram.org{BOT_TOKEN}/sendMessage"
+  tg_url = "https://telegram.org" + str(BOT_TOKEN) + "/sendMessage"
   payload = {"chat_id": CHAT_ID, "text": text, "parse_mode": "HTML"}
-  requests.post(url, json=payload, timeout=10)
+  requests.post(tg_url, json=payload, timeout=10)
 
 
 def main():
   today = datetime.utcnow().strftime("%Y-%m-%d")
-  url = f"https://sofascore.com{today}"
-  res = requests.get(url, headers=HEADERS, timeout=15)
+  url = f"{BASE_URL}/sport/football/scheduled-events/{today}"
+  res = requests.get(url, headers=HEADERS, impersonate="chrome", timeout=15)
 
   if res.status_code != 200:
     print("無法獲取賽事列表:", res.status_code)
