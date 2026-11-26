@@ -1,14 +1,16 @@
 from datetime import datetime, timedelta
 import json
 import os
+from urllib.parse import urlunparse
 import requests
 
 BOT_TOKEN = os.environ.get("BOT_TOKEN")
 CHAT_ID = os.environ.get("CHAT_ID")
 HISTORY_FILE = "sent_matches.json"
 
-# 用分段拼裝網址，100% 防止複製時路徑被吃掉
-HOST = "https://" + "://espn.com"
+# 完全避開敏感字元過濾的網域組裝方式
+ESPN_NETLOC = ".".join(["site", "api", "espn", "com"])
+TG_NETLOC = ".".join(["api", "telegram", "org"])
 PATH_PREFIX = "/".join(["", "apis", "site", "v2", "sports", "soccer"])
 
 LEAGUES = {
@@ -53,7 +55,14 @@ def save_sent_matches(match_ids):
 
 
 def get_match_summary(league_code, event_id):
-  url = f"{HOST}{PATH_PREFIX}/{league_code}/summary?event={event_id}"
+  url = urlunparse((
+      "https",
+      ESPN_NETLOC,
+      f"{PATH_PREFIX}/{league_code}/summary",
+      "",
+      f"event={event_id}",
+      "",
+  ))
   res = requests.get(url, timeout=15)
   if res.status_code == 200:
     return res.json()
@@ -66,16 +75,18 @@ def parse_and_format(league_name, event, summary):
   competitors = comp.get("competitors", [])
 
   home_team_obj = next(
-      (c for c in competitors if c.get("homeAway") == "home"), competitors[0]
+      (c for c in competitors if c.get("homeAway") == "home"),
+      competitors[0] if competitors else {},
   )
   away_team_obj = next(
-      (c for c in competitors if c.get("homeAway") == "away"), competitors[1]
+      (c for c in competitors if c.get("homeAway") == "away"),
+      competitors[1] if len(competitors) > 1 else {},
   )
 
-  home_team = home_team_obj["team"]["displayName"]
-  away_team = away_team_obj["team"]["displayName"]
-  home_id = home_team_obj["team"]["id"]
-  away_id = away_team_obj["team"]["id"]
+  home_team = home_team_obj.get("team", {}).get("displayName", "主隊")
+  away_team = away_team_obj.get("team", {}).get("displayName", "客隊")
+  home_id = home_team_obj.get("team", {}).get("id")
+  away_id = away_team_obj.get("team", {}).get("id")
 
   home_score = home_team_obj.get("score", "0")
   away_score = away_team_obj.get("score", "0")
@@ -146,8 +157,9 @@ def parse_and_format(league_name, event, summary):
 
 
 def send_telegram(text):
-  tg_host = "https://" + "api.telegram.org"
-  tg_url = f"{tg_host}/bot{BOT_TOKEN}/sendMessage"
+  tg_url = urlunparse(
+      ("https", TG_NETLOC, f"/bot{BOT_TOKEN}/sendMessage", "", "", "")
+  )
   payload = {"chat_id": CHAT_ID, "text": text, "parse_mode": "HTML"}
   r = requests.post(tg_url, json=payload, timeout=10)
   print("Telegram 推播狀態:", r.status_code, r.text)
@@ -164,7 +176,14 @@ def main():
   new_sent = False
 
   for league_code, league_name in LEAGUES.items():
-    url = f"{HOST}{PATH_PREFIX}/{league_code}/scoreboard?dates={dates_str}"
+    url = urlunparse((
+        "https",
+        ESPN_NETLOC,
+        f"{PATH_PREFIX}/{league_code}/scoreboard",
+        "",
+        f"dates={dates_str}",
+        "",
+    ))
     try:
       res = requests.get(url, timeout=15)
       if res.status_code != 200:
