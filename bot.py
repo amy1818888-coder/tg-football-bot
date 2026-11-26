@@ -58,14 +58,12 @@ TEAMS = {
 def zh(name):
     return TEAMS.get(name, name)
 
-def is_fresh_match(ev_date):
+def hours_since_start(ev_date):
     try:
-        clean_date = ev_date[:16] + "Z"
-        dt = datetime.strptime(clean_date, "%Y-%m-%dT%H:%MZ").replace(tzinfo=timezone.utc)
-        hrs = (datetime.now(timezone.utc) - dt).total_seconds() / 3600.0
-        return -0.2 <= hrs <= 3.5
+        dt = datetime.strptime(ev_date[:16] + "Z", "%Y-%m-%dT%H:%MZ").replace(tzinfo=timezone.utc)
+        return (datetime.now(timezone.utc) - dt).total_seconds() / 3600.0
     except Exception:
-        return False
+        return 999.0
 
 def send_tg(text):
     u = urlunparse(("https", TG, f"/bot{BOT_TOKEN}/sendMessage", "", "", ""))
@@ -81,30 +79,34 @@ def run():
         for ev in r.json().get("events", []):
             eid, st = str(ev["id"]), ev.get("status", {}).get("type", {}).get("state")
             if st not in ["in", "post"]: continue
-            if not is_fresh_match(ev.get("date", "")): continue
+            hrs = hours_since_start(ev.get("date", ""))
             comp = next(iter(ev.get("competitions", [])), {})
             comps_list = comp.get("competitors", [])
             h = next((c for c in comps_list if c.get("homeAway") == "home"), next(iter(comps_list), {}))
             a = next((c for c in comps_list if c.get("homeAway") == "away"), {})
             hn, an, hid = zh(h.get("team", {}).get("displayName", "主隊")), zh(a.get("team", {}).get("displayName", "客隊")), h.get("team", {}).get("id")
             hs, as_ = h.get("score", "0"), a.get("score", "0")
-            for i, d in enumerate(comp.get("details", [])):
-                ig, ir = d.get("scoringPlay", False), d.get("redCard", False)
-                if not (ig or ir): continue
-                ck = d.get("clock", {}).get("displayValue", "")
-                key = f"{eid}_{'G' if ig else 'R'}_{ck}_{i}"
-                if key not in sent:
-                    steam = hn if d.get("team", {}).get("id") == hid else an
-                    first_ath = next(iter(d.get("athletesInvolved", [])), {})
-                    p = first_ath.get("displayName", "")
-                    if ig:
-                        note = " (十二碼)" if d.get("penaltyKick") else (" (烏龍球)" if d.get("ownGoal") else "")
-                        goals.append(f"⚽ 入波！{steam}\n{dot} {lg}\n{hn} {hs} : {as_} {an}\n⏱ {ck}   👟 {p}{note}")
-                    else:
-                        cards.append(f"🟥 紅牌！{steam}\n{dot} {lg}\n{hn} {hs} : {as_} {an}\n⏱ {ck}   👤 {p}")
-                    sent.append(key); updated = True
+
+            # 1. 嚴格限定：只有「正在進行中 (in)」才發即時入波與紅牌
+            if st == "in":
+                for i, d in enumerate(comp.get("details", [])):
+                    ig, ir = d.get("scoringPlay", False), d.get("redCard", False)
+                    if not (ig or ir): continue
+                    ck = d.get("clock", {}).get("displayValue", "")
+                    key = f"{eid}_{'G' if ig else 'R'}_{ck}_{i}"
+                    if key not in sent:
+                        steam = hn if d.get("team", {}).get("id") == hid else an
+                        p = next(iter(d.get("athletesInvolved", [])), {}).get("displayName", "")
+                        if ig:
+                            note = " (十二碼)" if d.get("penaltyKick") else (" (烏龍球)" if d.get("ownGoal") else "")
+                            goals.append(f"⚽ 入波！{steam}\n{dot} {lg}\n{hn} {hs} : {as_} {an}\n⏱ {ck}   👟 {p}{note}")
+                        else:
+                            cards.append(f"🟥 紅牌！{steam}\n{dot} {lg}\n{hn} {hs} : {as_} {an}\n⏱ {ck}   👤 {p}")
+                        sent.append(key); updated = True
+
+            # 2. 只有「剛剛完場 (post 且開賽在 1.5~2.5 小時內)」才發完場角球戰報
             ft_key = f"{eid}_FT"
-            if st == "post" and ft_key not in sent:
+            if st == "post" and (1.5 <= hrs <= 2.5) and ft_key not in sent:
                 su = urlunparse(("https", ESPN, f"{PATH}/{code}/summary", "", f"event={eid}", ""))
                 s_res = requests.get(su, timeout=10)
                 sr = s_res.json() if s_res.status_code == 200 else {}
@@ -115,14 +117,15 @@ def run():
                     else: ca = sd.get("wonCorners", "0")
                 send_tg(f"🏁 完場\n{dot} {lg}\n{hn} {hs} : {as_} {an}\n🚩 角球 {ch} : {ca}")
                 sent.append(ft_key); updated = True
+
     if len(goals) == 1: send_tg(next(iter(goals)))
     elif len(goals) > 1: send_tg(f"📣 入波快訊（{len(goals)}則）\n\n" + "\n\n".join(goals))
     for c in cards: send_tg(c)
     if updated:
         json.dump(sent[-1000:], open(HISTORY_FILE, "w"))
-        print("已推送最新繁中賽況！")
+        print("已推送最新即時賽況！")
     else:
-        print("目前暫無新入波或剛完場賽事。")
+        print("目前暫無進行中入波或剛剛完場賽事。")
 
 if __name__ == "__main__":
     if os.environ.get("GITHUB_ACTIONS") == "true": run()
